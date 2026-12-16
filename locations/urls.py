@@ -1,7 +1,8 @@
 from django.urls import path
-from .views import AreaView, GovernView
+
+from .views import cities, governs
 
 urlpatterns = [
-    path('govern/', GovernView.as_view()),
-    path('city/', AreaView.as_view()),
+    path("govern/", governs),
+    path("city/", cities),
 ]

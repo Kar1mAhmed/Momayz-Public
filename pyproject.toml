@@ -1,0 +1,21 @@
+[project]
+name = "momayz"
+version = "1.0.0"
+description = "Backend for Momayz, a bus booking and subscription app for students in Egypt."
+requires-python = ">=3.10"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+extend-exclude = ["*/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ"]
+ignore = [
+    "DJ001",  # null=True on CharField: existing schema
+    "DJ008",  # __str__ is defined where it is useful
+    "B904",   # re-raising domain errors on purpose
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["chat", "flights", "flightsInfo", "locations", "otp", "payment", "project", "reservations", "settings", "users"]

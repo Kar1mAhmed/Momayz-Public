@@ -1,204 +1,185 @@
 from django.db import models, transaction
 
-from users.models import User
-from flights.models import Flight
+from flights.models import Flight, FlightFull
 from flightsInfo.models import Package
-
-from django.utils import timezone
-import pytz
-
+from project.timeutils import local_now
+from users.models import User
 
 
 class Reservation(models.Model):
+    """
+    One seat on one flight.
+
+    Creating a reservation is a single transaction that picks a seat, charges
+    the user (unless the seat is part of a prepaid subscription) and updates
+    the flight's seat counter. If any step fails, nothing is saved.
+    """
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, db_index=True)
     flight = models.ForeignKey(Flight, on_delete=models.DO_NOTHING, db_index=True)
     reserved_at = models.DateTimeField(auto_now_add=True)
     seat_number = models.SmallIntegerField()
-    subscription = models.ForeignKey('Subscription', related_name='subscription', on_delete=models.DO_NOTHING, null=True, blank=True, db_index=True)
+    subscription = models.ForeignKey(
+        "Subscription",
+        related_name="subscription",
+        on_delete=models.DO_NOTHING,
+        null=True,
+        blank=True,
+        db_index=True,
+    )
 
-    
     class Meta:
-        ordering = ['flight__date', 'flight__time']
-        unique_together = ('flight', 'seat_number')
+        ordering = ["flight__date", "flight__time"]
+        # The database itself guarantees no seat is ever sold twice.
+        unique_together = ("flight", "seat_number")
 
-    def __str__(self) -> str:
-        return f'reservation of {self.user.name} for flight ({self.flight.program.move_from} to {self.flight.program.move_to}'
-    
+    def __str__(self):
+        return f"Reservation of {self.user.name} on {self.flight}"
+
+    # ------------------------------------------------------------------ #
+    # Booking
+    # ------------------------------------------------------------------ #
     def save(self, *args, **kwargs):
-        if not self.pk:
-            with transaction.atomic():
-                seat_number = self._get_seat_number(self.flight, self.user.gender)
-                if seat_number:
-                    if self._handel_credits():
-                        self.seat_number = seat_number
-                        self.flight.increment_taken_seats()
-                        return super().save(*args, **kwargs)
-                    else:
-                        raise ValueError("No enough credits.")
-                else:
-                    raise ValueError("Flight is full.")
-        return super().save(*args, **kwargs)
-        
-    
-    def delete(self, refund=True, *args, **kwargs):
-        try:
-            with transaction.atomic():
-                self.flight.decrement_taken_seats()
-                if refund:
-                    if self.subscription :
-                        credits_to_refund = self.subscription.package.price / self.subscription.package.num_of_flights
-                        self.user.refund_credits(credits_to_refund)
-                    else:
-                        credits_to_refund = self.flight.program.price
-                        self.user.refund_credits(self.flight.program.price)
-                return super().delete(*args, **kwargs)
-        except Exception as e:
-            raise e
-    
-    
-    def replace(self, flight_to_reserve_id):
-        flight_to_reserve = Flight.objects.get(pk=flight_to_reserve_id)
-        
-        
-        if flight_to_reserve.taken_seats >= flight_to_reserve.total_seats:
-            raise ValueError('No enough seats')
-        
-        if flight_to_reserve.program.move_from != self.flight.program.move_from \
-            or flight_to_reserve.program.move_to != self.flight.program.move_to:
-                raise ValueError('The flight should have the same destinations.')
-        
-        try:
-            with transaction.atomic():
-                self.flight.decrement_taken_seats()
-                flight_to_reserve.increment_taken_seats()
-                
-                seat = self._get_seat_number(flight_to_reserve, self.user.gender)
-                
-                self.flight = flight_to_reserve
-                self.seat_number = seat
-                self.save()
-                return self
-                
-        except Exception as e:
-            raise str(e)
-        
-    def _get_seat_number(self, flight, gender): 
-        '''
-        this is the most safe way to get seat number by spreading man's from women's.
-        
-        reserved_seat_numbers should be listed because reservation could be cancelled
-        so some in middle seats could be empty, keeping track of all reserved seats
-        will be inefficient in terms of storage and will cause some critical section problems,
-        and listing the seats in every reservation will be overhead but it will be safer.
-        '''
+        if self.pk:
+            return super().save(*args, **kwargs)
 
-        flight_instance = Flight.objects.select_for_update().get(pk=flight.pk)
-        if flight.taken_seats >= flight.total_seats:
-                return None
+        with transaction.atomic():
+            # Lock the flight row so concurrent bookings pick seats one at a time.
+            locked_flight = Flight.objects.select_for_update().get(pk=self.flight_id)
+            seat_number = self.free_seat(locked_flight, self.user)
+            if seat_number is None:
+                raise FlightFull("Flight is full.")
 
-        reserved_seat_numbers = set(Reservation.objects.filter(flight=flight) \
-                                        .values_list('seat_number', flat=True))
-            
-            # separate males from females
-        if gender == 'Female': 
-            start = 1
-            end = flight.total_seats + 1
-            move = 1
-        else:
-            start = flight.total_seats 
-            end = 0
-            move = -1
-                
-        for seat_number in range(start, end, move):
-                if seat_number not in reserved_seat_numbers:
-                    return seat_number
-        return None
-        
-        
-    def _handel_credits(self):
-        if not self.subscription:
-            try:
+            if self.subscription is None:
                 self.user.deduct_credits(self.flight.program.price)
-                return True
-            except:
-                return False
-        return True
+            self.flight.increment_taken_seats()
+            self.seat_number = seat_number
+            return super().save(*args, **kwargs)
+
+    def delete(self, refund=True, *args, **kwargs):
+        """Cancel the reservation, free the seat and refund what was paid for it."""
+        with transaction.atomic():
+            self.flight.decrement_taken_seats()
+            if refund:
+                self.user.add_credits(self.paid_amount())
+            return super().delete(*args, **kwargs)
+
+    def paid_amount(self):
+        if self.subscription:
+            package = self.subscription.package
+            return package.price / package.num_of_flights
+        return self.flight.program.price
+
+    def replace(self, new_flight_id):
+        """Move this reservation to another flight on the same route."""
+        new_flight = Flight.objects.select_related("program").get(pk=new_flight_id)
+
+        if (new_flight.program.move_from_id, new_flight.program.move_to_id) != (
+            self.flight.program.move_from_id,
+            self.flight.program.move_to_id,
+        ):
+            raise ValueError("The flight should have the same destinations.")
+
+        with transaction.atomic():
+            locked_flight = Flight.objects.select_for_update().get(pk=new_flight.pk)
+            seat_number = self.free_seat(locked_flight, self.user)
+            if seat_number is None:
+                raise FlightFull("Flight is full.")
+
+            new_flight.increment_taken_seats()
+            self.flight.decrement_taken_seats()
+            self.flight = new_flight
+            self.seat_number = seat_number
+            self.save()
+        return self
+
+    @staticmethod
+    def free_seat(flight, user):
+        """
+        Pick a free seat, seating women from the front of the bus and men from
+        the back. Seats freed by cancellations are reused, so we look at the
+        seats actually taken rather than trusting a counter.
+        """
+        if flight.is_full():
+            return None
+
+        taken = set(Reservation.objects.filter(flight=flight).values_list("seat_number", flat=True))
+        seats = range(1, flight.total_seats + 1)
+        if not user.is_female:
+            seats = reversed(seats)
+        return next((seat for seat in seats if seat not in taken), None)
 
 
+class SubscriptionFailed(ValueError):
+    """Raised when a package can't be booked. ``flight`` is the flight that failed, if any."""
+
+    def __init__(self, message, flight=None):
+        super().__init__(message)
+        self.flight = flight
 
 
 class SubscriptionManager(models.Manager):
-    def custom_create(self, package, user, flights):
-        try:
-            # Create a subscription
-            with transaction.atomic():
-                subscription = self.create(package=package, user=user)
-                # Create reservations and set first_flight_date and last_flight_date
-                reservations = []
-                last_flight = None
-                for flight in flights:
-                    last_flight = flight
-                    reservation = Reservation.objects.create(user=user, flight=flight, subscription=subscription)
-                    reservations.append(reservation)
-                subscription.reservations.set(reservations)
-            
-                subscription.user.deduct_credits(subscription.package.price)
-                subscription.collect_flights_info()
-        except Exception as e:
-            return False, last_flight
+    def subscribe(self, user, package, flights):
+        """
+        Book every flight of a monthly package and charge the package price,
+        all or nothing.
+        """
+        with transaction.atomic():
+            subscription = self.create(package=package, user=user)
+            reservations = []
+            for flight in flights:
+                try:
+                    reservations.append(
+                        Reservation.objects.create(user=user, flight=flight, subscription=subscription)
+                    )
+                except FlightFull:
+                    raise SubscriptionFailed("Flight is full.", flight=flight)
 
-        return True, subscription
+            try:
+                user.deduct_credits(package.price)
+            except ValueError:
+                raise SubscriptionFailed("Not enough credits.")
 
-
+            subscription.reservations.set(reservations)
+            subscription.collect_flights_info()
+        return subscription
 
 
 class Subscription(models.Model):
+    """A monthly package bought by a user: a fixed set of reservations paid up front."""
+
     package = models.ForeignKey(Package, on_delete=models.PROTECT)
     user = models.ForeignKey(User, on_delete=models.CASCADE, db_index=True)
     first_flight_date = models.DateField(null=True, blank=True)
     last_flight_date = models.DateField(null=True, blank=True)
-    reservations= models.ManyToManyField(Reservation, related_name='reservations')
-    
+    reservations = models.ManyToManyField(Reservation, related_name="reservations")
+
     objects = SubscriptionManager()
-    
-    
-    def __str__(self) -> str:
-        return f'{self.package.name} of {self.user.name}'
-    
+
+    def __str__(self):
+        return f"{self.package.name} of {self.user.name}"
+
     def delete(self, *args, **kwargs):
-        for res in self.reservations.all():
-            res.delete()
-            
-        return super().delete(*args, **kwargs)
+        with transaction.atomic():
+            for reservation in self.reservations.all():
+                reservation.delete()
+            return super().delete(*args, **kwargs)
 
     def collect_flights_info(self):
-        first_date = None
-        last_date = None
-        
-        for res in self.reservations.all():
-            if first_date is None or first_date > res.flight.date:
-                first_date = res.flight.date
-            if last_date is None or last_date < res.flight.date:
-                last_date = res.flight.date
+        dates = self.reservations.values_list("flight__date", flat=True)
+        self.first_flight_date = min(dates, default=None)
+        self.last_flight_date = max(dates, default=None)
+        self.save(update_fields=["first_flight_date", "last_flight_date"])
 
-        self.first_flight_date = first_date
-        self.last_flight_date = last_date
-        self.save()
-            
-            
     def remaining_flights_count(self):
-        cairo_timezone = pytz.timezone('Africa/Cairo')
-        today = timezone.now().astimezone(cairo_timezone).date()
-        current_time = timezone.now().astimezone(cairo_timezone).time()
+        now = local_now()
+        upcoming = models.Q(flight__date__gt=now.date()) | models.Q(
+            flight__date=now.date(), flight__time__gt=now.time()
+        )
+        return self.reservations.filter(upcoming).count()
 
-        remaining_reservations = self.reservations.filter(
-                                        models.Q(flight__date__gt=today) | 
-                                        (models.Q(flight__date=today) & 
-                                        models.Q(flight__time__gt=current_time)))
-        return remaining_reservations.count()
-    
     def passed_flights_count(self):
         return self.package.num_of_flights - self.remaining_flights_count()
-    
+
     def total_flights_count(self):
         return self.package.num_of_flights

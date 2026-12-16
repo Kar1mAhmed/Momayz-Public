@@ -1,30 +1,19 @@
-
-from rest_framework.views import APIView
+from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from rest_framework import status
 
-from .serializers import AreaSerializer, GovernSerializer
 from .models import Area, Govern
+from .serializers import AreaSerializer, GovernSerializer
 
 
+@api_view(["GET"])
+def governs(request):
+    """All governorates (public, used by the sign-up form)."""
+    return Response(GovernSerializer(Govern.objects.all(), many=True).data)
 
 
-class GovernView(APIView):
-    def get(self, request, *args, **kwargs):
-        governs = Govern.objects.all()
-        serialized_data = GovernSerializer(governs, many=True)
-        return Response(serialized_data.data, status=status.HTTP_200_OK)
-    
-
-
-
-class AreaView(APIView):
-    def get(self, request, *args, **kwargs):
-        requested_govern = request.GET.get('govern_id')
-        if requested_govern is None:
-            requested_govern = 1
-        cites = Area.objects.filter(govern=requested_govern, city=True)
-        serialized_data = AreaSerializer(cites, many=True)
-        return Response(serialized_data.data, status=status.HTTP_200_OK)
-    
-    
+@api_view(["GET"])
+def cities(request):
+    """Home towns in a governorate: ``?govern_id=<id>`` (defaults to 1)."""
+    govern_id = request.query_params.get("govern_id", 1)
+    areas = Area.objects.filter(govern=govern_id, city=True)
+    return Response(AreaSerializer(areas, many=True).data)

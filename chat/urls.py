@@ -1,8 +1,8 @@
 from django.urls import path
-from .views import get_chat, chat_list
 
+from .views import chat_list, get_chat
 
 urlpatterns = [
-    path('', get_chat),
-    path('list/', chat_list),
+    path("", get_chat),
+    path("list/", chat_list),
 ]

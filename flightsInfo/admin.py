@@ -1,21 +1,18 @@
 from django.contrib import admin
-from .models import Bus, Appointments, Package, Day
 
-class AppointmentsAdmin(admin.ModelAdmin):
-    list_display = [field.name for field in Appointments._meta.fields]
-    
+from .models import Appointments, Bus, Package
+
+
+@admin.register(Bus)
 class BusAdmin(admin.ModelAdmin):
-    list_display = [field.name for field in Bus._meta.fields]
-    
+    list_display = ["id", "name", "seats"]
+
+
+@admin.register(Appointments)
+class AppointmentsAdmin(admin.ModelAdmin):
+    list_display = ["id", "day", "time"]
+
+
+@admin.register(Package)
 class PackageAdmin(admin.ModelAdmin):
-    list_display = ['city', 'name', 'num_of_flights', 'price']
-
-
-admin.site.register(Bus, BusAdmin)
-admin.site.register(Appointments, AppointmentsAdmin)
-admin.site.register(Package, PackageAdmin)
-
-
-
-
-
+    list_display = ["city", "name", "num_of_flights", "price"]

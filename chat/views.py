@@ -1,30 +1,22 @@
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
-from rest_framework import status
 
-from .models import Message, Chat
-from .serializers import MessageSerializer, ChatSerializer
+from .models import Chat
+from .serializers import ChatSerializer, MessageSerializer
 
 
-
-@api_view(['GET'])
-@permission_classes([IsAuthenticated])  
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def get_chat(request):
-    user = request.user
-    chat, created = Chat.objects.get_or_create(user=user)
-    messages = Message.objects.filter(chat=chat)
-    serialized_data = MessageSerializer(messages, many=True)
-    return Response(serialized_data.data, status=status.HTTP_200_OK)
+    """Message history of the signed-in user's support chat."""
+    chat, _ = Chat.objects.get_or_create(user=request.user)
+    return Response(MessageSerializer(chat.message_set.all(), many=True).data)
 
 
-
-@api_view(['GET'])
+@api_view(["GET"])
+@permission_classes([IsAdminUser])
 def chat_list(request):
-    chats = Chat.objects.all()
-
-    # Exclude chats without a last message
-    chats_with_last_message = [chat for chat in chats if Message.objects.filter(chat=chat).exists()]
-
-    serialized_data = ChatSerializer(chats_with_last_message, many=True)
-    return Response(serialized_data.data, status=status.HTTP_200_OK)
+    """Support dashboard: every conversation that has at least one message."""
+    chats = Chat.objects.filter(message__isnull=False).distinct().select_related("user")
+    return Response(ChatSerializer(chats, many=True).data)

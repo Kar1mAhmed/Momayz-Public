@@ -1,119 +1,108 @@
-from channels.generic.websocket import WebsocketConsumer
+"""
+Real-time support chat.
+
+* Every user has one private room, ``chat_<user_id>``. The user and staff can join it.
+* Staff also join ``chat_admin``, which receives every event from every room,
+  so the support dashboard needs a single socket to see all conversations.
+
+Messages are text, an image URL or a voice-note URL. Media files are uploaded
+to Amazon S3 by the app (through API Gateway) and only their URLs pass through here.
+"""
 
 import json
+
 from asgiref.sync import async_to_sync
-
-from .models import Message
-from .serializers import MessageSerializer
-from .helpers import send_message_to_admin
-
-from .models import Chat
-from users.models import User
-
+from channels.generic.websocket import WebsocketConsumer
+from channels.layers import get_channel_layer
 from django.utils import timezone
+
+from .models import Chat, Message
+from .serializers import MessageSerializer
+
+ADMIN_GROUP = "chat_admin"
+
+
+def broadcast(group, payload):
+    async_to_sync(get_channel_layer().group_send)(group, {"type": "chat.event", "message": payload})
 
 
 class ChatConsumer(WebsocketConsumer):
+    """``ws/chat/<user_id>/``: one user's conversation with support."""
+
     def connect(self):
-        # self.user = get_user_from_token(self.scope["url_route"]["kwargs"]["token"])
-        user_id = self.scope["url_route"]["kwargs"]["user_id"]
-        self.user = User.objects.get(pk=user_id)
-        self.room_name = user_id
+        user = self.scope.get("user")
+        room_user_id = str(self.scope["url_route"]["kwargs"]["user_id"])
 
-        # # Reject the request if user isn't admin and trying to connect to another user socket
-        # if str(self.user.pk) != str(self.room_name) \
-        # and not self.user.is_staff \
-        # and not self.user.is_superuser:
-        #     self.close()
+        # Only the owner of the room or a staff member may join it.
+        if not user or not user.is_authenticated or (str(user.pk) != room_user_id and not user.is_staff):
+            self.close(code=4403)
+            return
 
-        self.room_group_name = f"chat_{self.room_name}"
-
-        self.channel_layer.group_add(self.room_group_name, self.channel_name)
+        self.chat, _ = Chat.objects.get_or_create(user_id=room_user_id)
+        self.group = f"chat_{room_user_id}"
+        async_to_sync(self.channel_layer.group_add)(self.group, self.channel_name)
         self.accept()
 
-    def disconnect(self, close_code):
-        pass
+    def disconnect(self, code):
+        if hasattr(self, "group"):
+            async_to_sync(self.channel_layer.group_discard)(self.group, self.channel_name)
 
-    def receive(self, text_data):
-        text_data_json = json.loads(text_data)
-        message = {}
+    def receive(self, text_data=None, bytes_data=None):
+        try:
+            data = json.loads(text_data or "{}")
+        except json.JSONDecodeError:
+            return
 
-        # if sent data is seen
-        if text_data_json.get("seen_by"):
-            message['seen_by'] = text_data_json.get("seen_by")
-            message['chat_id'] = Chat.objects.get(user=self.user).pk
-
-            if message['seen_by'] == 'admin':
-                chat = Chat.objects.get(user=self.user)
-                chat.admin_last_seen = timezone.now()
-                chat.save(update_fields=['admin_last_seen'])
-            else:
-                chat = Chat.objects.get(user=self.user)
-                chat.user_last_seen = timezone.now()
-                chat.save(update_fields=['user_last_seen'])
-                chat.save()
-
-        # if sent data is message
+        if data.get("seen_by"):
+            payload = self.mark_seen()
         else:
-            message = self.save_message(text_data_json)
-            if not message:
-                return
+            payload = self.save_message(data)
+        if payload is None:
+            return
 
-        self.send(text_data=json.dumps({"message": message}))
+        broadcast(self.group, payload)
+        broadcast(ADMIN_GROUP, payload)
 
-        # send the message to admin socket
-        send_message_to_admin(message)
+    def chat_event(self, event):
+        self.send(text_data=json.dumps({"message": event["message"]}))
 
-    def save_message(self, text_data_json):
-        text = text_data_json.get('text')
-        image = text_data_json.get('image')
-        voice = text_data_json.get('voice')
-        sent_by_admin = text_data_json.get('sent_by_admin')
+    # ------------------------------------------------------------------ #
+    def mark_seen(self):
+        seen_by = "admin" if self.scope["user"].is_staff else "user"
+        field = f"{seen_by}_last_seen"
+        setattr(self.chat, field, timezone.now())
+        self.chat.save(update_fields=[field])
+        return {"seen_by": seen_by, "chat_id": self.chat.pk}
 
-        if not text and not voice and not image:
-            return False
+    def save_message(self, data):
+        text, image, voice = data.get("text"), data.get("image"), data.get("voice")
+        if not (text or image or voice):
+            return None
 
-        chat_instance = Chat.objects.get(user=self.user)
         message = Message.objects.create(
+            chat=self.chat,
             text=text,
             image=image,
             voice=voice,
-            sent_by_admin=sent_by_admin,
-            chat=chat_instance)
-
+            # Decided by who is connected, never by the client.
+            sent_by_admin=self.scope["user"].is_staff,
+        )
         return MessageSerializer(message).data
 
 
 class AdminChatConsumer(WebsocketConsumer):
+    """``ws/chat-admin/``: staff-only feed of every conversation."""
+
     def connect(self):
-        self.room_name = 'chat'
-        self.room_group_name = self.room_name+"_admin"
-        async_to_sync(self.channel_layer.group_add)(
-            self.room_group_name,
-            self.channel_name
-        )
+        user = self.scope.get("user")
+        if not user or not user.is_authenticated or not user.is_staff:
+            self.close(code=4403)
+            return
+        async_to_sync(self.channel_layer.group_add)(ADMIN_GROUP, self.channel_name)
         self.accept()
 
     def disconnect(self, code):
-        async_to_sync(self.channel_layer.group_discard)(
-            self.room_group_name,
-            self.channel_name
-        )
+        async_to_sync(self.channel_layer.group_discard)(ADMIN_GROUP, self.channel_name)
 
-    def receive(self, text_data=None, bytes_data=None):
-        data = json.loads(text_data)
-
-        async_to_sync(self.channel_layer.group_send)(
-            self.room_group_name, {
-                "type": 'forward_to_all',
-                "message": data
-            }
-        )
-
-    def forward_to_all(self, event):
-        # Receive message from room group
-        message = event['message']
-        # Send message to WebSocket
-        self.send(text_data=json.dumps({
-            'message': message
-        }))
+    def chat_event(self, event):
+        self.send(text_data=json.dumps({"message": event["message"]}))

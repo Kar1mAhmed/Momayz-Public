@@ -1,76 +1,56 @@
-from rest_framework.response import Response
+import datetime
+
+from django.db.models import F, Q
+from django.utils.dateparse import parse_date
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 
-from django.db import models
-from django.db.models import Q
-from django.utils import timezone
-
-
-from datetime import  timedelta
-import pytz
-
+from project.timeutils import local_today
 
 from .models import Flight
 from .serializers import FlightSerializer
 
 
-@api_view(['GET'])
+def available_flights(**filters):
+    """Flights that still have at least one free seat."""
+    return Flight.objects.filter(taken_seats__lt=F("total_seats"), **filters).select_related(
+        "program__move_from", "program__move_to"
+    )
+
+
+def flights_for_user_on(user, date):
+    """Flights to or from the user's city on ``date``."""
+    city = Q(program__move_from=user.city) | Q(program__move_to=user.city)
+    return available_flights(date=date).filter(city)
+
+
+@api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def today_flights(request):
-    user = request.user 
-    city = user.city
-    
-    cairo_timezone = pytz.timezone('Africa/Cairo')
-    current_date = timezone.now().astimezone(cairo_timezone).date()
-    
-    
-    flights = Flight.objects.filter(
-    Q(program__move_from=city) | Q(program__move_to=city), 
-    taken_seats__lt=models.F('total_seats'),
-    date=current_date
-    )
-
-    data_serialized = FlightSerializer(flights, many=True)
-    return Response(data_serialized.data, status=status.HTTP_200_OK)
+    flights = flights_for_user_on(request.user, local_today())
+    return Response(FlightSerializer(flights, many=True).data)
 
 
-
-
-@api_view(['GET'])
+@api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def tomorrow_flights(request):
-    user = request.user 
-    city = user.city
-    
-    cairo_timezone = pytz.timezone('Africa/Cairo')
-    current_date = timezone.now().astimezone(cairo_timezone).date() + timedelta(days=1)
-
-    flights = Flight.objects.filter(
-    Q(program__move_from=city) | Q(program__move_to=city), 
-    taken_seats__lt=models.F('total_seats'),
-    date=current_date,
-    )
-
-    data_serialized = FlightSerializer(flights, many=True)
-    return Response(data_serialized.data, status=status.HTTP_200_OK)
+    flights = flights_for_user_on(request.user, local_today() + datetime.timedelta(days=1))
+    return Response(FlightSerializer(flights, many=True).data)
 
 
-@api_view(['GET'])
+@api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def flights_by_date(request):
-    
-    date = request.GET.get('date')
-    move_from = request.GET.get('move_from')
-    move_to = request.GET.get('move_to')
+    """Search: ``?date=YYYY-MM-DD&move_from=<area name>&move_to=<area name>``."""
+    date = parse_date(request.query_params.get("date", ""))
+    if date is None:
+        return Response({"detail": "date must be YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
 
-    flights = Flight.objects.filter(
-    program__move_from__name=move_from,
-    program__move_to__name=move_to, 
-    taken_seats__lt=models.F('total_seats'),
-    date=date,
+    flights = available_flights(
+        date=date,
+        program__move_from__name=request.query_params.get("move_from"),
+        program__move_to__name=request.query_params.get("move_to"),
     )
-
-    data_serialized = FlightSerializer(flights, many=True)
-    return Response(data_serialized.data, status=status.HTTP_200_OK)
+    return Response(FlightSerializer(flights, many=True).data)

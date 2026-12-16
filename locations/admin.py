@@ -1,14 +1,14 @@
 from django.contrib import admin
-from .models import Govern, Area
-# Register your models here.
 
+from .models import Area, Govern
+
+
+@admin.register(Govern)
 class GovernAdmin(admin.ModelAdmin):
-    list_display = [field.name for field in Govern._meta.fields]
-
-admin.site.register(Govern, GovernAdmin)
+    list_display = ["id", "name"]
 
 
+@admin.register(Area)
 class AreaAdmin(admin.ModelAdmin):
-    list_display = [field.name for field in Area._meta.fields]
-    
-admin.site.register(Area, AreaAdmin)
+    list_display = ["id", "name", "govern", "city"]
+    list_filter = ["govern", "city"]

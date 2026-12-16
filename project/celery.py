@@ -1,36 +1,31 @@
-from __future__ import absolute_import, unicode_literals
+"""
+Celery application and the periodic schedule that keeps the system running.
 
-from celery import Celery
-from django.conf import settings
-from celery.schedules import crontab
+Beat schedule:
+* ``midnight``            - daily housekeeping and generating flights 30 days ahead.
+* ``flight_notification`` - every 30 minutes during operating hours, push a
+  reminder to every passenger whose flight leaves within the next half hour.
+"""
 
 import os
-import requests
 
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'project.settings')
+from celery import Celery
+from celery.schedules import crontab
 
-app = Celery('project')
-app.conf.enable_utc = False
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "project.settings")
 
-app.conf.update(timezone = 'Africa/Cairo')
-
-app.config_from_object(settings, namespace='CELERY')
-
+app = Celery("project")
+app.config_from_object("django.conf:settings", namespace="CELERY")
 
 app.conf.beat_schedule = {
-    'flight_notification': {
-        'task': 'settings.tasks.flight_notification',
-        'schedule': crontab(minute='*/30', hour='6-18')
+    "flight_notification": {
+        "task": "settings.tasks.flight_notification",
+        "schedule": crontab(minute="*/30", hour="6-18"),
     },
-    
-    'midnight_run': {
-        'task': 'settings.tasks.midnight',
-        'schedule': crontab(minute=0, hour=0)
+    "midnight_run": {
+        "task": "settings.tasks.midnight",
+        "schedule": crontab(minute=0, hour=0),
     },
 }
 
 app.autodiscover_tasks()
-
-@app.task(bind=True)
-def notfiy(self, fcm_url, payload, headers):
-    requests.post(fcm_url, json=payload, headers=headers)

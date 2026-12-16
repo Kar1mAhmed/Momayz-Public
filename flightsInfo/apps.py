@@ -2,5 +2,5 @@ from django.apps import AppConfig
 
 
 class FlightsinfoConfig(AppConfig):
-    default_auto_field = 'django.db.models.BigAutoField'
-    name = 'flightsInfo'
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "flightsInfo"

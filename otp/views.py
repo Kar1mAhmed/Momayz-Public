@@ -1,55 +1,43 @@
-from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.decorators import api_view
+from rest_framework.response import Response
 
-from .models import OTP
-from .helpers import *
+from . import services
 
 
-@api_view(['POST'])
+@api_view(["POST"])
 def generate_otp(request):
-    phone_number = request.data['phone_number']
-    reset = request.data.get('reset')
-    
-    if check_phone_exist(phone_number) and reset != True:
-        return Response({'detail': 'الرقم مستخدم بالفعل.'}, status=status.HTTP_409_CONFLICT)
-    
-    if reset == True and not check_phone_exist(phone_number):
-        return Response({"detail": "User doesn't exist"}, status=status.HTTP_400_BAD_REQUEST)
+    """
+    Send a verification code to ``phone_number``.
 
-    
-    if not is_egyptian_number(phone_number):
+    Pass ``"reset": true`` to get a code for an existing account (password
+    reset); otherwise the number must not be registered yet (sign-up).
+    """
+    phone_number = request.data.get("phone_number", "")
+    reset = request.data.get("reset") is True
+
+    if not services.is_egyptian_number(phone_number):
         return Response({"detail": "Wrong phone number."}, status=status.HTTP_400_BAD_REQUEST)
-    
-    spam, message = check_spam(phone_number)
 
-    if spam:
-        return Response({"detail": message}, status=status.HTTP_403_FORBIDDEN)
-    else:
-        send = send_otp(phone_number)
-        if send:
-            return Response({"detail": "OTP sent successfully"}, status=status.HTTP_201_CREATED)
-        else:
-            return Response({"detail": "OTP send failed."}, status=status.HTTP_400_BAD_REQUEST)
+    registered = services.phone_is_registered(phone_number)
+    if registered and not reset:
+        return Response({"detail": "الرقم مستخدم بالفعل."}, status=status.HTTP_409_CONFLICT)
+    if reset and not registered:
+        return Response({"detail": "User doesn't exist."}, status=status.HTTP_400_BAD_REQUEST)
+
+    error = services.rate_limit_error(phone_number)
+    if error:
+        return Response({"detail": error}, status=status.HTTP_403_FORBIDDEN)
+
+    if not services.send_otp(phone_number):
+        return Response({"detail": "OTP send failed."}, status=status.HTTP_502_BAD_GATEWAY)
+    return Response({"detail": "OTP sent successfully."}, status=status.HTTP_201_CREATED)
 
 
-@api_view(['POST'])
+@api_view(["POST"])
 def verify_otp(request):
-    phone_number = request.data["phone_number"]
-    otp_code = request.data["code"]
-        
-    otps = OTP.objects.filter(phone_number=phone_number).order_by('-created_at')
-    last_otp = otps.first()
-
-    if not last_otp:
-        return Response({'detail': "No OTP found for this phone number."}, status=status.HTTP_400_BAD_REQUEST)
-    
-    if last_otp.code == otp_code:
-        if last_otp.is_expired():  
-            return Response({'detail': "OTP expired."}, status.HTTP_400_BAD_REQUEST)
-        else:
-            otps = OTP.objects.filter(phone_number=phone_number).exclude(id=last_otp.id)
-            otps.exclude(id=last_otp.id)
-            return Response({'detail': "Verified."}, status=status.HTTP_200_OK)
-    else:
-        return Response({'detail': "Wrong OTP."})
+    """Check a code before letting the user finish sign-up."""
+    error = services.check_otp(request.data.get("phone_number", ""), request.data.get("code", ""))
+    if error:
+        return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({"detail": "Verified."}, status=status.HTTP_200_OK)

@@ -1,38 +1,34 @@
 from rest_framework import serializers
-from .models import Message, Chat
+
+from .models import Chat, Message
 
 
 class MessageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Message
-        fields = '__all__'
-        
-        
+        fields = "__all__"
+
+
 class ChatSerializer(serializers.ModelSerializer):
-    user_name = serializers.CharField(source='user.name')
+    """A conversation as listed in the support dashboard."""
+
+    user_name = serializers.CharField(source="user.name")
     last_message = serializers.SerializerMethodField()
     unread_admin = serializers.SerializerMethodField()
     unread_user = serializers.SerializerMethodField()
+
     class Meta:
         model = Chat
-        fields = '__all__'
-        
-    def get_last_message(self, obj):
-        last_message = Message.objects.filter(chat=obj).last()
-        if last_message:
-            return MessageSerializer(last_message).data
-        return None
-    
-    def get_unread_admin(self, obj):
-        last_message = Message.objects.filter(chat=obj, sent_by_admin=False).last()
-        
-        if last_message and last_message.time > obj.admin_last_seen:
-            return True
-        return False
-    
-    def get_unread_user(self, obj):
-        last_message = Message.objects.filter(chat=obj, sent_by_admin=True).last()
-        
-        if last_message and last_message.time > obj.user_last_seen:
-            return True
-        return False
+        fields = "__all__"
+
+    def get_last_message(self, chat):
+        message = chat.message_set.last()
+        return MessageSerializer(message).data if message else None
+
+    def get_unread_admin(self, chat):
+        last = chat.message_set.filter(sent_by_admin=False).last()
+        return bool(last and last.time > chat.admin_last_seen)
+
+    def get_unread_user(self, chat):
+        last = chat.message_set.filter(sent_by_admin=True).last()
+        return bool(last and last.time > chat.user_last_seen)

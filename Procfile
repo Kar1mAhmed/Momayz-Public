@@ -1,1 +1,4 @@
-web: daphne project.asgi:application --port $PORT --bind 0.0.0.0 -v2 
+release: python manage.py migrate --noinput
+web: daphne project.asgi:application --port $PORT --bind 0.0.0.0
+worker: celery -A project worker --loglevel=info
+beat: celery -A project beat --loglevel=info

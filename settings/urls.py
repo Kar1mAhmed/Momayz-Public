@@ -1,6 +1,7 @@
 from django.urls import path
-from .views import QAView
+
+from .views import faq
 
 urlpatterns = [
-    # path('QA/', QAView.as_view()) ,
+    path("QA/", faq),
 ]

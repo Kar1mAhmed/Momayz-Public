@@ -1,16 +1,15 @@
-from .models import Payment
 from rest_framework import serializers
+
+from .models import Payment
 
 
 class PaymentSerializer(serializers.ModelSerializer):
-    success = serializers.SerializerMethodField()
-    transaction_id = serializers.SerializerMethodField()
+    # Strings, because FCM notification data must be string-valued.
+    transaction_id = serializers.CharField()
+    success = serializers.CharField()
+    amount_cents = serializers.CharField()
+    created_at = serializers.CharField()
+
     class Meta:
         model = Payment
-        fields = ['transaction_id', 'amount_cents',  'success', 'created_at', 'created_at','payment_type']
-        
-    def get_success(self, obj):
-        return str(obj.success)
-    
-    def get_transaction_id(self, obj):
-        return  str(obj.transaction_id)
+        fields = ["transaction_id", "amount_cents", "success", "created_at", "payment_type"]
